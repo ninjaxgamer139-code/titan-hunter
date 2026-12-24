@@ -1,0 +1,447 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Titan Hunter 2D - Enhanced Edition</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;overflow:hidden;background:#101820;font-family:Arial;color:white}
+canvas{display:block;width:100vw;height:100vh}
+#ui{position:fixed;top:12px;left:12px;padding:14px 18px;background:#111d;border:1px solid #ffffff55;border-radius:12px;box-shadow:0 5px 20px #0008;line-height:1.8}
+#help{position:fixed;bottom:12px;left:12px;padding:12px;background:#111d;border-radius:10px;font-size:13px;line-height:1.8}
+#mission{position:fixed;top:12px;right:12px;background:#111d;padding:12px;border-radius:10px;line-height:1.6}
+#message{position:fixed;top:105px;left:50%;transform:translateX(-50%);background:#111c;padding:9px 14px;border-radius:8px;display:none;text-align:center;z-index:5}
+#ui,#mission,#help{backdrop-filter:blur(7px);z-index:4}
+#mission{min-width:190px}
+#actions{position:fixed;right:12px;bottom:12px;display:flex;gap:8px;z-index:6}
+#actions button{border:1px solid #ffffff66;background:#142631dd;color:white;border-radius:9px;padding:10px 14px;font-weight:bold;cursor:pointer}
+#actions button:hover{background:#28516a}
+#bossbar{position:fixed;left:50%;top:12px;transform:translateX(-50%);width:min(300px,35vw);height:9px;background:#222b;border:1px solid #fff5;border-radius:8px;overflow:hidden;display:none;z-index:4}
+#bossfill{height:100%;width:100%;background:#e64b42}
+@media(max-width:650px){#ui{font-size:12px;padding:9px}#help{font-size:11px;max-width:62vw}#mission{font-size:12px;min-width:0}#actions button{padding:9px;font-size:11px}}
+</style>
+</head>
+<body>
+<div id="ui">
+ <b>⚔ TITAN HUNTER — ENHANCED EDITION</b><br>
+ Mission: Eliminate the Titans<br>
+ Titans defeated: <span id="score">0</span><br>
+ Health: <span id="health">100</span>%
+ <div style="width:180px;height:8px;background:#555;border-radius:8px">
+  <div id="hpbar" style="height:8px;width:100%;background:#45d66b;border-radius:8px"></div>
+ </div>
+</div>
+<div id="mission"><b id="missionTitle">MISSION 01</b><br><span id="missionDescription">Defeat the Titans</span><br><small id="missionSubtitle">Explore the city</small><br><small>Remaining: <span id="remaining">10</span></small><br><small id="level">LEVEL 1</small></div>
+<div id="bossbar"><div id="bossfill"></div></div>
+<div id="message"></div>
+<div id="errorBox" style="display:none;position:fixed;left:50%;top:50%;transform:translate(-50%,-50%);max-width:85vw;padding:18px;background:#351515;border:2px solid #ff7777;border-radius:12px;color:white;z-index:20;text-align:center"></div>
+<div id="actions"><button id="pauseBtn" type="button">Ⅱ PAUSE</button><button id="restartBtn" type="button">↻ RESTART</button></div>
+<div id="help">
+ A / D — Move &nbsp; W — Jump<br>
+ SPACE — Sword attack &nbsp; SHIFT — Boost<br>
+ Left mouse — Grapple &nbsp; R — Release<br>ESC — Pause / Resume
+</div>
+<canvas id="game"></canvas>
+<script>
+const canvas=document.getElementById("game");
+const ctx=canvas.getContext("2d");
+if(!ctx){document.getElementById("errorBox").style.display="block";document.getElementById("errorBox").textContent="Your browser could not start the game canvas. Please open this file in Chrome or Edge.";throw new Error("Canvas 2D context unavailable");}
+addEventListener("error",e=>{const box=document.getElementById("errorBox");box.style.display="block";box.textContent="Game error: "+(e.message||"unknown error")+". Try opening this file in the latest Chrome or Edge.";});
+const scoreText=document.getElementById("score");
+const healthText=document.getElementById("health");
+const hpbar=document.getElementById("hpbar");
+const message=document.getElementById("message");
+let W,H,camera=0,keys={},mouse={x:0,y:0},score=0,grapple=null;
+let level=1,levelTransition=false,paused=false,gameOver=false,lastDamage=0;
+const TITANS_PER_LEVEL=10;
+const WORLD=84000;
+let buildings=[],titans=[],particles=[],clouds=[];
+let player;
+
+function resize(){W=canvas.width=innerWidth;H=canvas.height=innerHeight;}
+addEventListener("resize",resize);resize();
+function rand(a,b){return a+Math.random()*(b-a);}
+function roofAt(x){
+ let lo=0,hi=buildings.length-1;
+ while(lo<=hi){
+  const mid=(lo+hi)>>1,b=buildings[mid];
+  if(x<b.x)hi=mid-1;
+  else if(x>b.x+b.w)lo=mid+1;
+  else return H-b.h;
+ }
+ return H-100;
+}
+function createWorld(){
+ for(let i=0;i<300;i++){
+  buildings.push({x:i*280,w:rand(180,260),h:rand(130,280),
+   color:["#857b6b","#81796e","#756f69","#9a8b78"][i%4]});
+ }
+ for(let i=0;i<45;i++)clouds.push({x:rand(0,WORLD),y:rand(30,H*.4),s:rand(.7,1.8)});
+}
+function makePlayer(){return{x:180,y:roofAt(180)-4,vx:0,vy:0,health:100,onGround:false,attack:0,attackCooldown:0,walk:0,facing:1,invulnerable:0};}
+function spawnTitan(x){
+ x=Math.max(300,Math.min(WORLD-200,x));
+ titans.push({x,y:roofAt(x)-4,w:rand(65,90),h:rand(170,230),health:12,maxHealth:12,speed:rand(.35,.65),attack:0,walk:0,hitFlash:0});
+}
+function spawnLevel(levelNumber){
+ titans=[];
+ level=levelNumber;
+ levelTransition=false;
+ // Each level brings 10 fresh Titans. Later levels make them tougher.
+ for(let i=0;i<TITANS_PER_LEVEL;i++){
+  const x=1300+i*1250;
+  spawnTitan(x);
+  const t=titans[titans.length-1];
+  t.health=levelNumber===1?5:Math.min(5+levelNumber*2,45);
+  t.maxHealth=t.health;
+  t.speed+=Math.min((levelNumber-1)*0.12,0.8);
+  t.h+=Math.min((levelNumber-1)*12,72);
+ }
+ document.getElementById("level").textContent="LEVEL "+level;
+ document.getElementById("remaining").textContent=TITANS_PER_LEVEL;
+ document.getElementById("missionTitle").textContent="MISSION "+String(levelNumber).padStart(2,"0");
+ document.getElementById("missionDescription").textContent="Defeat 10 Titans";
+ document.getElementById("missionSubtitle").textContent=levelNumber===1?"First wave":"Upper level — stronger Titans";
+ showMessage(levelNumber===1?"LEVEL 1 — 10 TITANS INCOMING!":"LEVEL "+levelNumber+" — 10 MORE TITANS!");
+}
+function start(){
+ createWorld();
+ player=makePlayer();
+ spawnLevel(1);
+}
+start();
+
+addEventListener("keydown",e=>{
+ if(["Space","ArrowUp","ArrowLeft","ArrowRight"].includes(e.code))e.preventDefault();
+ keys[e.code]=true;
+ if(e.code==="KeyR")grapple=null;
+ if(e.code==="Escape"){paused=!paused;document.getElementById("pauseBtn").textContent=paused?"▶ RESUME":"Ⅱ PAUSE";}
+});
+addEventListener("keyup",e=>keys[e.code]=false);
+canvas.addEventListener("mousemove",e=>{mouse.x=e.clientX;mouse.y=e.clientY;});
+canvas.addEventListener("mousedown",e=>{
+ if(e.button===0)grapple={x:mouse.x+camera,y:mouse.y};
+});
+canvas.addEventListener("contextmenu",e=>e.preventDefault());
+
+function particle(x,y,color){
+ particles.push({x,y,vx:rand(-3,3),vy:rand(-4,1),life:30,color,size:rand(2,4)});
+}
+function showMessage(txt){
+ message.textContent=txt;message.style.display="block";
+ clearTimeout(showMessage.timer);
+ showMessage.timer=setTimeout(()=>message.style.display="none",1800);
+}
+function attack(){
+ if(player.attackCooldown>0||gameOver||paused)return;
+ player.attack=18;player.attackCooldown=27;
+ let hit=false;
+ for(const t of [...titans]){
+  const inFront=(t.x-player.x)*player.facing>-25;
+  if(inFront&&Math.abs(player.x-t.x)<125 && Math.abs(player.y-t.y)<t.h+55){
+   t.health--;t.hitFlash=10;t.x+=player.facing*18;hit=true;
+   for(let i=0;i<10;i++)particle(t.x,t.y-t.h*.7,"#ffddad");
+   if(t.health<=0){
+    score++;scoreText.textContent=score;
+    for(let i=0;i<25;i++)particle(t.x,t.y-t.h/2,"#a65d48");
+    titans.splice(titans.indexOf(t),1);
+    document.getElementById("remaining").textContent=titans.length;
+    if(titans.length===0&&!levelTransition){
+     levelTransition=true;
+     setTimeout(()=>spawnLevel(level+1),2200);
+    }
+   }
+  }
+ }
+ if(!hit)for(let i=0;i<3;i++)particle(player.x+player.facing*35,player.y-40,"#dce8ee");
+}
+function updatePlayer(){
+ if(keys.KeyA){player.vx-=.65;player.facing=-1;}
+ if(keys.KeyD){player.vx+=.65;player.facing=1;}
+ if(keys.KeyW&&player.onGround)player.vy=-13;
+ if(keys.Space)attack();
+ if(player.attackCooldown>0)player.attackCooldown--;
+ if(player.invulnerable>0)player.invulnerable--;
+ if(keys.ShiftLeft||keys.ShiftRight)player.vx+=player.facing*.5;
+ if(grapple){
+  let dx=grapple.x-player.x,dy=grapple.y-player.y,d=Math.hypot(dx,dy);
+  if(d>30){player.vx+=dx/d*.55;player.vy+=dy/d*.55;}
+ }
+ player.vx=Math.max(-13,Math.min(13,player.vx));
+ player.vx*=.90;player.vy+=.55;
+ player.x+=player.vx;player.y+=player.vy;
+ const ground=roofAt(player.x);
+ if(player.y>=ground-4){player.y=ground-4;player.vy=0;player.onGround=true;}
+ else player.onGround=false;
+ player.x=Math.max(20,Math.min(WORLD-100,player.x));
+ player.walk+=Math.abs(player.vx)*.1;
+ if(player.attack>0)player.attack--;
+}
+function updateTitans(){
+ for(const t of titans){
+  let dx=player.x-t.x;
+  t.x+=Math.sign(dx)*t.speed;
+  t.y=roofAt(t.x)-4;
+  t.walk+=.05;
+  if(t.attack>0)t.attack--;
+  if(t.hitFlash>0)t.hitFlash--;
+  if(Math.abs(dx)<82&&t.attack===0&&player.invulnerable===0){
+   player.health-=10;t.attack=65;player.invulnerable=48;
+   for(let i=0;i<5;i++)particle(player.x,player.y-40,"#e5a18c");
+  }
+ }
+}
+function update(){
+ if(paused||gameOver)return;
+ updatePlayer();updateTitans();
+ for(const p of particles){p.x+=p.vx;p.y+=p.vy;p.vy+=.15;p.life--;}
+ particles=particles.filter(p=>p.life>0);
+ if(player.health<=0){
+  player.health=0;gameOver=true;paused=true;grapple=null;
+  showMessage("MISSION FAILED — press RESTART to try again");
+ }
+ camera=Math.max(0,Math.min(player.x-250,WORLD-W));
+ document.getElementById("remaining").textContent=titans.length;
+ healthText.textContent=Math.floor(player.health);
+ hpbar.style.width=player.health+"%";
+ hpbar.style.background=player.health<30?"#e43e36":"#45d66b";
+}
+
+// SKY
+function drawSky(){
+ let g=ctx.createLinearGradient(0,0,0,H);
+ g.addColorStop(0,"#4389ad");g.addColorStop(.55,"#a9d0d5");g.addColorStop(1,"#e8d6ae");
+ ctx.fillStyle=g;ctx.fillRect(0,0,W,H);
+ let glow=ctx.createRadialGradient(W*.78,H*.18,5,W*.78,H*.18,130);
+ glow.addColorStop(0,"#fff6c9aa");glow.addColorStop(1,"#fff6c900");
+ ctx.fillStyle=glow;ctx.fillRect(0,0,W,H);
+ ctx.fillStyle="#fff9";
+ for(const c of clouds){
+  let x=(c.x-camera*.2)%(WORLD+W);if(x<0)x+=WORLD+W;if(x>W+100)continue;
+  ctx.beginPath();ctx.arc(x,c.y,22*c.s,0,Math.PI*2);
+  ctx.arc(x+25*c.s,c.y-10*c.s,28*c.s,0,Math.PI*2);
+  ctx.arc(x+53*c.s,c.y,20*c.s,0,Math.PI*2);ctx.fill();
+ }
+ ctx.fillStyle="#708d82";
+ for(let i=0;i<20;i++){
+  let x=(i*400-camera*.3)%W;
+  ctx.beginPath();ctx.moveTo(x-150,H-100);ctx.lineTo(x+120,H-330);ctx.lineTo(x+360,H-100);ctx.fill();
+ }
+ ctx.fillStyle="#536f62";
+ for(let i=0;i<20;i++){
+  let x=(i*500-camera*.45)%W;
+  ctx.beginPath();ctx.moveTo(x-180,H-80);ctx.lineTo(x+100,H-250);ctx.lineTo(x+330,H-80);ctx.fill();
+ }
+}
+
+// DETAILED BUILDINGS
+function drawBuildings(){
+ for(const b of buildings){
+  let x=b.x-camera;if(x<-300||x>W+100)continue;
+  let top=H-b.h;
+  ctx.fillStyle="#17252b55";ctx.fillRect(x+15,top+10,b.w,b.h);
+  let wall=ctx.createLinearGradient(x,0,x+b.w,0);
+  wall.addColorStop(0,"#514f4c");wall.addColorStop(.35,b.color);
+  wall.addColorStop(.75,"#a59a87");wall.addColorStop(1,"#514c45");
+  ctx.fillStyle=wall;ctx.fillRect(x,top,b.w,b.h);
+
+  // Stone and brick texture
+  for(let yy=top+5;yy<H;yy+=22){
+   for(let xx=x+5;xx<x+b.w-5;xx+=34){
+    ctx.fillStyle=(Math.floor(xx/34+yy/22)%2===0)?"#ffffff0c":"#00000012";
+    ctx.fillRect(xx,yy,32,20);
+    ctx.strokeStyle="#292b2930";ctx.lineWidth=1;ctx.strokeRect(xx,yy,32,20);
+   }
+  }
+  // Cracks
+  ctx.strokeStyle="#292a29aa";ctx.lineWidth=2;
+  for(let i=0;i<4;i++){
+   let cx=x+35+i*48,cy=top+80+i*35;
+   ctx.beginPath();ctx.moveTo(cx,cy);ctx.lineTo(cx-5,cy+12);
+   ctx.lineTo(cx+3,cy+22);ctx.lineTo(cx-4,cy+35);ctx.stroke();
+  }
+  // Windows and reflections
+  for(let yy=top+30;yy<H-30;yy+=48){
+   for(let xx=x+15;xx<x+b.w-25;xx+=38){
+    ctx.fillStyle="#222c35";ctx.fillRect(xx-3,yy-3,25,32);
+    let glass=ctx.createLinearGradient(xx,yy,xx+20,yy+30);
+    glass.addColorStop(0,"#b8d9dc");glass.addColorStop(.4,"#456b7b");glass.addColorStop(1,"#1d3541");
+    ctx.fillStyle=glass;ctx.fillRect(xx,yy,19,26);
+    ctx.fillStyle="#ffffff55";ctx.beginPath();ctx.moveTo(xx+2,yy+2);
+    ctx.lineTo(xx+7,yy+2);ctx.lineTo(xx+3,yy+12);ctx.lineTo(xx+2,yy+12);ctx.fill();
+    ctx.strokeStyle="#393d3d";ctx.lineWidth=3;ctx.strokeRect(xx,yy,19,26);
+    ctx.beginPath();ctx.moveTo(xx+9,yy);ctx.lineTo(xx+9,yy+26);
+    ctx.moveTo(xx,yy+13);ctx.lineTo(xx+19,yy+13);ctx.stroke();
+   }
+  }
+  // Balconies and railings
+  for(let yy=top+100;yy<H-70;yy+=145){
+   ctx.fillStyle="#61594d";ctx.fillRect(x+8,yy,b.w-25,7);
+   ctx.strokeStyle="#303b3e";ctx.lineWidth=2;ctx.strokeRect(x+8,yy-14,b.w-25,14);
+   for(let xx=x+18;xx<x+b.w-20;xx+=12){
+    ctx.beginPath();ctx.moveTo(xx,yy-14);ctx.lineTo(xx,yy);ctx.stroke();
+   }
+  }
+  // Roof ledge
+  ctx.fillStyle="#4b4943";ctx.fillRect(x-9,top-15,b.w+18,17);
+  ctx.fillStyle="#8b8170";ctx.fillRect(x-9,top-18,b.w+18,4);
+  // Rooftop structures and chimney
+  ctx.fillStyle="#514c46";ctx.fillRect(x+25,top-42,38,25);ctx.fillRect(x+b.w-55,top-35,30,18);
+  ctx.fillStyle="#665a4e";ctx.fillRect(x+b.w*.55,top-65,15,47);
+  ctx.fillStyle="#b4a28a";ctx.fillRect(x+b.w*.55-3,top-67,21,5);
+  // Antenna
+  ctx.strokeStyle="#45494a";ctx.lineWidth=2;ctx.beginPath();
+  ctx.moveTo(x+b.w*.8,top-18);ctx.lineTo(x+b.w*.8,top-90);
+  ctx.moveTo(x+b.w*.8-12,top-70);ctx.lineTo(x+b.w*.8+12,top-70);ctx.stroke();
+  ctx.strokeStyle="#393d3d";ctx.lineWidth=3;ctx.strokeRect(x+70,top-28,50,12);
+ }
+}
+
+// PLAYER
+function drawSoldier(){
+ let x=player.x-camera,y=player.y,swing=Math.sin(player.walk)*8;
+ ctx.save();ctx.globalAlpha=player.invulnerable>0&&Math.floor(player.invulnerable/5)%2===0?.4:1;ctx.translate(x,y);ctx.scale(player.facing,1);
+ ctx.fillStyle="#0004";ctx.beginPath();ctx.ellipse(0,2,22,5,0,0,Math.PI*2);ctx.fill();
+ // Cape
+ ctx.fillStyle="#315b37";ctx.beginPath();ctx.moveTo(-9,-49);ctx.lineTo(-24+swing,-12);ctx.lineTo(-7+swing,-17);ctx.lineTo(9,-48);ctx.fill();
+ ctx.fillStyle="#64884e";ctx.beginPath();ctx.moveTo(-8,-48);ctx.lineTo(-18+swing,-17);ctx.lineTo(-7,-24);ctx.fill();
+ // Legs and boots
+ ctx.strokeStyle="#303941";ctx.lineWidth=8;ctx.lineCap="round";ctx.beginPath();
+ ctx.moveTo(-5,-20);ctx.lineTo(-9+swing,0);ctx.moveTo(5,-20);ctx.lineTo(9-swing,0);ctx.stroke();
+ ctx.fillStyle="#252c30";ctx.fillRect(-16,-5,13,5);ctx.fillRect(4,-5,13,5);
+ // Uniform shading
+ let armor=ctx.createLinearGradient(-10,-48,10,-20);armor.addColorStop(0,"#d5c6a1");armor.addColorStop(1,"#786c50");
+ ctx.fillStyle=armor;ctx.fillRect(-10,-49,20,29);
+ ctx.fillStyle="#42483e";ctx.fillRect(-10,-27,20,5);
+ ctx.strokeStyle="#514b3d";ctx.lineWidth=3;ctx.beginPath();
+ ctx.moveTo(-8,-46);ctx.lineTo(8,-25);ctx.moveTo(8,-46);ctx.lineTo(-8,-25);ctx.stroke();
+ ctx.strokeStyle="#b38c69";ctx.lineWidth=7;ctx.beginPath();ctx.moveTo(8,-44);ctx.lineTo(14,-31);ctx.stroke();
+ // Head
+ ctx.fillStyle="#d9ad89";ctx.beginPath();ctx.arc(0,-59,9,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#392b25";ctx.beginPath();ctx.arc(0,-64,9,Math.PI,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#27221e";ctx.fillRect(3,-60,2,2);
+ // Sword
+ ctx.strokeStyle="#aebbc1";ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(12,-35);ctx.lineTo(28,-63);ctx.stroke();
+ ctx.strokeStyle="#f1f5f5";ctx.lineWidth=1;ctx.beginPath();ctx.moveTo(14,-38);ctx.lineTo(29,-63);ctx.stroke();
+ ctx.strokeStyle="#554637";ctx.lineWidth=4;ctx.beginPath();ctx.moveTo(9,-34);ctx.lineTo(17,-30);ctx.stroke();
+ if(player.attack>0){ctx.strokeStyle="#f5faff";ctx.lineWidth=4;ctx.beginPath();ctx.arc(0,-38,48,-1.4,.8);ctx.stroke();}
+ ctx.restore();
+ ctx.fillStyle="white";ctx.font="bold 13px Arial";ctx.fillText("YOU",x-13,y-83);
+}
+
+// DETAILED TITAN
+function drawTitan(t){
+ let x=t.x-camera,y=t.y,swing=Math.sin(t.walk)*5;
+ let skin=t.hitFlash>0?"#f4c2a2":"#bd806b";
+ ctx.save();
+ // Shadow
+ ctx.fillStyle="#0006";ctx.beginPath();ctx.ellipse(x,y+2,t.w*.85,9,0,0,Math.PI*2);ctx.fill();
+ // Legs
+ let leg=ctx.createLinearGradient(x-30,0,x+30,0);
+ leg.addColorStop(0,"#684b43");leg.addColorStop(.5,"#b77d69");leg.addColorStop(1,"#704b42");
+ ctx.strokeStyle=leg;ctx.lineWidth=25;ctx.lineCap="round";ctx.beginPath();
+ ctx.moveTo(x-17,y-40);ctx.lineTo(x-23+swing,y);
+ ctx.moveTo(x+17,y-40);ctx.lineTo(x+23-swing,y);ctx.stroke();
+ // Feet and toes
+ ctx.fillStyle="#795447";ctx.beginPath();
+ ctx.ellipse(x-27,y-7,19,8,0,0,Math.PI*2);ctx.ellipse(x+27,y-7,19,8,0,0,Math.PI*2);ctx.fill();
+ for(let i=0;i<3;i++){ctx.beginPath();ctx.arc(x-39+i*10,y-6,3,0,Math.PI*2);ctx.arc(x+15+i*10,y-6,3,0,Math.PI*2);ctx.fillStyle="#543c35";ctx.fill();}
+ // Torso
+ let body=ctx.createLinearGradient(x-t.w/2,0,x+t.w/2,0);
+ body.addColorStop(0,"#754c42");body.addColorStop(.2,skin);body.addColorStop(.5,"#d29a80");body.addColorStop(.8,skin);body.addColorStop(1,"#70473e");
+ ctx.fillStyle=body;ctx.beginPath();ctx.ellipse(x,y-t.h*.48,t.w*.51,t.h*.40,0,0,Math.PI*2);ctx.fill();
+ // Chest muscles
+ ctx.fillStyle="#d49a81";ctx.beginPath();
+ ctx.ellipse(x-17,y-t.h*.64,19,20,-.15,0,Math.PI*2);
+ ctx.ellipse(x+17,y-t.h*.64,19,20,.15,0,Math.PI*2);ctx.fill();
+ ctx.strokeStyle="#784e45";ctx.lineWidth=2;ctx.beginPath();
+ ctx.moveTo(x,y-t.h*.68);ctx.lineTo(x,y-t.h*.43);
+ ctx.moveTo(x-30,y-t.h*.60);ctx.quadraticCurveTo(x,y-t.h*.52,x+30,y-t.h*.60);ctx.stroke();
+ // Abdominal definition
+ for(let i=0;i<3;i++){
+  ctx.fillStyle="#9c6959";
+  ctx.fillRect(x-12,y-t.h*.43+i*13,11,9);
+  ctx.fillRect(x+1,y-t.h*.43+i*13,11,9);
+ }
+ // Arms
+ let arm=ctx.createLinearGradient(x-65,0,x+65,0);
+ arm.addColorStop(0,"#704a40");arm.addColorStop(.5,skin);arm.addColorStop(1,"#754b40");
+ ctx.strokeStyle=arm;ctx.lineWidth=24;ctx.lineCap="round";ctx.beginPath();
+ ctx.moveTo(x-t.w*.35,y-t.h*.72);ctx.lineTo(x-t.w*.68,y-t.h*.39);ctx.lineTo(x-t.w*.65,y-28);
+ ctx.moveTo(x+t.w*.35,y-t.h*.72);ctx.lineTo(x+t.w*.68,y-t.h*.39);ctx.lineTo(x+t.w*.65,y-28);ctx.stroke();
+ // Fingers
+ ctx.strokeStyle="#bd806b";ctx.lineWidth=5;
+ for(let side of [-1,1]){let hx=x+side*t.w*.65;for(let i=0;i<4;i++){ctx.beginPath();ctx.moveTo(hx+i*side*3,y-27);ctx.lineTo(hx+i*side*5,y-12);ctx.stroke();}}
+ // Neck and head
+ ctx.fillStyle="#a66c59";ctx.fillRect(x-16,y-t.h-22,32,31);
+ let head=ctx.createRadialGradient(x-10,y-t.h-48,3,x,y-t.h-37,40);
+ head.addColorStop(0,"#e0ae91");head.addColorStop(1,"#9d6655");
+ ctx.fillStyle=head;ctx.beginPath();ctx.ellipse(x,y-t.h-38,28,35,0,0,Math.PI*2);ctx.fill();
+ // Ears
+ ctx.fillStyle="#a96f5d";ctx.beginPath();
+ ctx.ellipse(x-27,y-t.h-36,7,11,0,0,Math.PI*2);ctx.ellipse(x+27,y-t.h-36,7,11,0,0,Math.PI*2);ctx.fill();
+ // Hair
+ ctx.fillStyle="#362923";ctx.beginPath();ctx.arc(x,y-t.h-55,27,Math.PI,Math.PI*2);ctx.fill();
+ ctx.strokeStyle="#554039";ctx.lineWidth=3;
+ for(let i=-2;i<=2;i++){ctx.beginPath();ctx.moveTo(x+i*8,y-t.h-61);ctx.lineTo(x+i*9+3,y-t.h-51);ctx.stroke();}
+ // Brows and eyes
+ ctx.strokeStyle="#38231f";ctx.lineWidth=4;ctx.beginPath();
+ ctx.moveTo(x-17,y-t.h-44);ctx.lineTo(x-5,y-t.h-42);
+ ctx.moveTo(x+5,y-t.h-42);ctx.lineTo(x+17,y-t.h-44);ctx.stroke();
+ ctx.fillStyle="#fff";ctx.fillRect(x-14,y-t.h-40,9,7);ctx.fillRect(x+5,y-t.h-40,9,7);
+ ctx.fillStyle="#6e241d";ctx.fillRect(x-11,y-t.h-39,4,6);ctx.fillRect(x+8,y-t.h-39,4,6);
+ // Nose and mouth
+ ctx.fillStyle="#945c4d";ctx.beginPath();ctx.moveTo(x,y-t.h-37);ctx.lineTo(x-5,y-t.h-22);ctx.lineTo(x+5,y-t.h-22);ctx.fill();
+ ctx.fillStyle="#46251f";ctx.beginPath();ctx.ellipse(x,y-t.h-14,12,5,0,0,Math.PI*2);ctx.fill();
+ ctx.fillStyle="#fff0d8";ctx.fillRect(x-8,y-t.h-17,16,3);
+ // Scar
+ ctx.strokeStyle="#7e5048";ctx.lineWidth=2;ctx.beginPath();
+ ctx.moveTo(x+14,y-t.h-53);ctx.lineTo(x+20,y-t.h-45);ctx.lineTo(x+16,y-t.h-37);ctx.stroke();
+ // Health bar
+ ctx.fillStyle="#252525";ctx.fillRect(x-30,y-t.h-91,60,10);
+ ctx.fillStyle="#e23d35";ctx.fillRect(x-28,y-t.h-89,56*t.health/t.maxHealth,6);
+ ctx.strokeStyle="#fff8";ctx.lineWidth=1;ctx.strokeRect(x-30,y-t.h-91,60,10);
+ ctx.restore();
+}
+function drawParticles(){
+ for(const p of particles){ctx.globalAlpha=p.life/30;ctx.fillStyle=p.color;ctx.beginPath();ctx.arc(p.x-camera,p.y,p.size,0,Math.PI*2);ctx.fill();}
+ ctx.globalAlpha=1;
+}
+function drawGrapple(){
+ if(!grapple)return;
+ ctx.strokeStyle="#e9f5ff";ctx.lineWidth=2;ctx.beginPath();
+ ctx.moveTo(player.x-camera,player.y-42);ctx.lineTo(grapple.x-camera,grapple.y);ctx.stroke();
+ ctx.fillStyle="#fff";ctx.beginPath();ctx.arc(grapple.x-camera,grapple.y,4,0,Math.PI*2);ctx.fill();
+}
+function draw(){
+ drawSky();drawBuildings();drawGrapple();
+ for(const t of titans)drawTitan(t);
+ drawSoldier();drawParticles();
+ if(paused&&!gameOver){
+  ctx.fillStyle="#07111acc";ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="#fff";ctx.textAlign="center";ctx.font="bold 38px Arial";ctx.fillText("PAUSED",W/2,H/2);
+  ctx.font="16px Arial";ctx.fillText("Press ESC or RESUME to continue",W/2,H/2+32);ctx.textAlign="left";
+ }
+ if(gameOver){
+  ctx.fillStyle="#07111acc";ctx.fillRect(0,0,W,H);
+  ctx.fillStyle="#fff";ctx.textAlign="center";ctx.font="bold 36px Arial";ctx.fillText("MISSION FAILED",W/2,H/2);
+  ctx.font="16px Arial";ctx.fillText("Press RESTART to play again",W/2,H/2+32);ctx.textAlign="left";
+ }
+}
+function resetGame(){
+ camera=0;score=0;level=1;levelTransition=false;paused=false;gameOver=false;
+ titans=[];particles=[];grapple=null;scoreText.textContent="0";
+ player=makePlayer();spawnLevel(1);
+ document.getElementById("pauseBtn").textContent="Ⅱ PAUSE";
+}
+document.getElementById("pauseBtn").addEventListener("click",()=>{
+ if(gameOver)return;
+ paused=!paused;document.getElementById("pauseBtn").textContent=paused?"▶ RESUME":"Ⅱ PAUSE";
+});
+document.getElementById("restartBtn").addEventListener("click",resetGame);
+function loop(){update();draw();requestAnimationFrame(loop);}
+loop();
+</script>
+</body>
+</html>
